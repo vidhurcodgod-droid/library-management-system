@@ -1,32 +1,38 @@
 """
-Django settings for the config project (library management system).
+Django settings for the config project.
 
-BEFORE YOU SAVE THIS: copy three values out of your existing settings.py
-into the places marked  <<< PASTE YOURS >>>  below.
-
-  1. SECRET_KEY          — must be your existing one, or every current
-                           login and JWT stops working
-  2. DATABASES['default']['USER']
-  3. DATABASES['default']['PASSWORD']
-
-Open your old file side by side, copy those three across, then replace.
+Secrets come from environment variables (.env locally, dashboard vars in
+production), so this file is safe to commit.
 """
 
+import os
 from pathlib import Path
 from datetime import timedelta
 
+from dotenv import load_dotenv
+
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+load_dotenv(BASE_DIR / '.env')
+
+
+def env_list(name, default=''):
+    return [item.strip() for item in os.environ.get(name, default).split(',') if item.strip()]
 
 
 # ---------------------------------------------------------------------
 # Core
 # ---------------------------------------------------------------------
 
-SECRET_KEY = 'django-insecure-<<< PASTE YOURS >>>'
+SECRET_KEY = os.environ.get('SECRET_KEY', 'dev-only-insecure-key-change-me')
 
-DEBUG = True
+DEBUG = os.environ.get('DEBUG', 'True').lower() == 'true'
 
-ALLOWED_HOSTS = ['127.0.0.1', 'localhost']
+ALLOWED_HOSTS = env_list('ALLOWED_HOSTS', '127.0.0.1,localhost')
+
+RENDER_HOST = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
+if RENDER_HOST:
+    ALLOWED_HOSTS.append(RENDER_HOST)
 
 
 # ---------------------------------------------------------------------
@@ -41,22 +47,18 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
 
-    # third party
     'rest_framework',
     'rest_framework_simplejwt',
     'django_filters',
     'corsheaders',
 
-    # local
     'library',
 ]
 
 MIDDLEWARE = [
-    # CorsMiddleware has to sit above CommonMiddleware, and as high as
-    # possible overall, or preflight requests never get their headers.
     'corsheaders.middleware.CorsMiddleware',
-
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -88,17 +90,17 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # ---------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------
-# utf8mb4 matters here: the Kaggle catalogue is full of accents and
-# non-Latin scripts, and latin1 rejects them mid-import.
+# MySQL locally from .env. If DATABASE_URL is set (Render sets it), that
+# wins — which is how the same code runs on Postgres in production.
 
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'library_db',
-        'USER': 'root',
-        'PASSWORD': 'Vidhur1234.',
-        'HOST': '127.0.0.1',
-        'PORT': '3306',
+        'NAME': os.environ.get('DB_NAME', 'library_db'),
+        'USER': os.environ.get('DB_USER', 'root'),
+        'PASSWORD': os.environ.get('DB_PASSWORD', ''),
+        'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
+        'PORT': os.environ.get('DB_PORT', '3306'),
         'OPTIONS': {
             'charset': 'utf8mb4',
             'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
@@ -106,9 +108,14 @@ DATABASES = {
     }
 }
 
+DATABASE_URL = os.environ.get('DATABASE_URL')
+if DATABASE_URL:
+    import dj_database_url
+    DATABASES['default'] = dj_database_url.parse(DATABASE_URL, conn_max_age=600)
+
 
 # ---------------------------------------------------------------------
-# Passwords
+# Passwords / locale
 # ---------------------------------------------------------------------
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -117,11 +124,6 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
-
-
-# ---------------------------------------------------------------------
-# Locale
-# ---------------------------------------------------------------------
 
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'Asia/Kolkata'
@@ -135,6 +137,10 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -142,9 +148,6 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # ---------------------------------------------------------------------
 # Django REST Framework
 # ---------------------------------------------------------------------
-# JWT is listed first so the React console keeps working exactly as it
-# does. SessionAuthentication is only a fallback, and it is what lets the
-# browsable API answer /api/me/ when you are logged into /admin/.
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -173,15 +176,22 @@ SIMPLE_JWT = {
 # ---------------------------------------------------------------------
 # CORS
 # ---------------------------------------------------------------------
-# 5174 is the port the Marginalia console runs on; 5173 is Vite's default,
-# kept in case it grabs that one instead. If Vite ever prints a different
-# port on startup, add it here or the browser blocks every request.
 
-CORS_ALLOWED_ORIGINS = [
-    'http://localhost:5174',
-    'http://127.0.0.1:5174',
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-]
-
+CORS_ALLOWED_ORIGINS = env_list(
+    'CORS_ORIGINS',
+    'http://localhost:5174,http://127.0.0.1:5174,http://localhost:5173,http://127.0.0.1:5173',
+)
 CORS_ALLOW_CREDENTIALS = True
+
+
+# ---------------------------------------------------------------------
+# Production hardening
+# ---------------------------------------------------------------------
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
